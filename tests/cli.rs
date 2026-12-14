@@ -87,11 +87,19 @@ fn kill_stops_the_whole_process_group() {
     assert_eq!(out(&np(&d, &["status", "x"])), "running");
     assert_eq!(code(&np(&d, &["kill", "x"])), 0);
     assert_eq!(code(&np(&d, &["wait", "x", "--timeout", "5"])), 143);
-    let pgid = fs::read_to_string(d.join("x.pid")).unwrap();
-    thread::sleep(Duration::from_millis(100));
-    let group = format!("-{}", pgid.trim());
-    let alive = Command::new("kill").args(["-0", "--", &group]).stderr(Stdio::null()).status();
-    assert!(!alive.unwrap().success(), "process group survived");
+    let pgid = fs::read_to_string(d.join("x.pid")).unwrap().trim().to_string();
+    let live = || {
+        let ps = Command::new("ps").args(["-A", "-o", "pgid=,stat="]).output().unwrap();
+        let ps = String::from_utf8_lossy(&ps.stdout).into_owned();
+        ps.lines().any(|l| {
+            l.split_whitespace().collect::<Vec<_>>().starts_with(&[&pgid]) && !l.contains('Z')
+        })
+    };
+    let t = Instant::now();
+    while live() && t.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!live(), "process group survived");
     assert_eq!(code(&np(&d, &["kill", "x"])), 125);
 }
 
