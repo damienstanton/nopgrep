@@ -1,0 +1,19 @@
+[package]
+name = "nopgrep"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Stop your coding agent from waiting on itself: flock-backed job control that replaces pgrep -f"
+license = "MIT"
+repository = "https://github.com/damienstanton/nopgrep"
+readme = "README.md"
+keywords = ["pgrep", "agent", "flock", "job-control", "claude"]
+categories = ["command-line-utilities", "development-tools"]
+include = ["src/**", "skill/**", "README.md", "LICENSE"]
+
+[dependencies]
+libc = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+serde_json = "1"
