@@ -34,21 +34,13 @@ impl std::fmt::Display for State {
 }
 
 fn dir() -> Result<PathBuf, String> {
-    if let Some(d) = std::env::var_os("NOPGREP_DIR") {
-        let d = PathBuf::from(d);
-        fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-        return Ok(d);
-    }
-    // Fixed path, not $TMPDIR: local shells, ssh sessions and sandboxes must agree.
     let uid = unsafe { libc::getuid() };
-    let d = PathBuf::from(format!("/tmp/nopgrep-{uid}"));
-    match fs::DirBuilder::new().mode(0o700).create(&d) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists => {
-            return Err(format!("{}: {e}", d.display()));
-        }
-        _ => {}
-    }
-    let m = fs::symlink_metadata(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    // Fixed default, not $TMPDIR: local shells, ssh sessions and sandboxes must agree.
+    let d =
+        std::env::var_os("NOPGREP_DIR").map_or(format!("/tmp/nopgrep-{uid}").into(), PathBuf::from);
+    let err = |e: io::Error| format!("{}: {e}", d.display());
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).map_err(err)?;
+    let m = fs::symlink_metadata(&d).map_err(err)?;
     if !m.is_dir() || m.uid() != uid {
         return Err(format!("{}: not a directory owned by you", d.display()));
     }
@@ -58,13 +50,9 @@ fn dir() -> Result<PathBuf, String> {
 fn path(name: &str, ext: &str) -> Result<PathBuf, String> {
     let ok = !name.is_empty()
         && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     if !ok {
-        return Err(format!(
-            "bad job name '{name}': use [A-Za-z0-9._-], no leading '.'"
-        ));
+        return Err(format!("bad job name '{name}': use [A-Za-z0-9._-], no leading '.'"));
     }
     Ok(dir()?.join(format!("{name}.{ext}")))
 }
@@ -80,8 +68,8 @@ fn remove(name: &str, ext: &str) -> Result<(), String> {
     }
 }
 
-fn open_lock(name: &str) -> Result<File, String> {
-    File::open(path(name, "lock")?).map_err(|e| match e.kind() {
+fn open(name: &str, ext: &str) -> Result<File, String> {
+    File::open(path(name, ext)?).map_err(|e| match e.kind() {
         ErrorKind::NotFound => format!("unknown job '{name}'"),
         _ => ioe(e),
     })
@@ -91,11 +79,7 @@ fn open_lock(name: &str) -> Result<File, String> {
 /// runner as its stdin. Returns once the job owns the lock: `wait` never races.
 pub fn start(name: &str, cmd: &[&str]) -> Res {
     let lock_path = path(name, "lock")?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path);
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path);
     let lock = lock.map_err(ioe)?;
     match lock.try_lock() {
         Ok(()) => {}
@@ -108,9 +92,7 @@ pub fn start(name: &str, cmd: &[&str]) -> Res {
     let log = File::create(&log_path).map_err(ioe)?;
     let mut c = Command::new(std::env::current_exe().map_err(ioe)?);
     c.arg("_run").arg(name).args(cmd);
-    c.stdin(Stdio::from(lock))
-        .stdout(log.try_clone().map_err(ioe)?)
-        .stderr(log);
+    c.stdin(Stdio::from(lock)).stdout(log.try_clone().map_err(ioe)?).stderr(log);
     // SAFETY: setsid is async-signal-safe.
     unsafe {
         c.pre_exec(|| match libc::setsid() {
@@ -126,11 +108,7 @@ pub fn start(name: &str, cmd: &[&str]) -> Res {
 /// The detached runner. fd 0 is the locked lock file, held until this exits.
 pub fn run(name: &str, cmd: &[&str]) -> Res {
     let (prog, args) = cmd.split_first().ok_or("missing command")?;
-    let spawned = Command::new(prog)
-        .args(args)
-        .stdin(Stdio::null())
-        .process_group(0)
-        .spawn();
+    let spawned = Command::new(prog).args(args).stdin(Stdio::null()).process_group(0).spawn();
     let code = match spawned {
         Ok(mut child) => {
             fs::write(path(name, "pid")?, child.id().to_string()).map_err(ioe)?;
@@ -139,11 +117,7 @@ pub fn run(name: &str, cmd: &[&str]) -> Res {
         }
         Err(e) => {
             eprintln!("nopgrep: {prog}: {e}");
-            if e.kind() == ErrorKind::NotFound {
-                127
-            } else {
-                126
-            }
+            if e.kind() == ErrorKind::NotFound { 127 } else { 126 }
         }
     };
     fs::write(path(name, "rc")?, code.to_string()).map_err(ioe)?;
@@ -153,18 +127,14 @@ pub fn run(name: &str, cmd: &[&str]) -> Res {
 /// A finished job's outcome: read only after the exclusive lock is gone.
 fn outcome(name: &str) -> Result<State, String> {
     match fs::read_to_string(path(name, "rc")?) {
-        Ok(s) => s
-            .trim()
-            .parse()
-            .map(State::Done)
-            .map_err(|_| format!("job '{name}': bad rc")),
+        Ok(s) => s.trim().parse().map(State::Done).map_err(|_| format!("job '{name}': bad rc")),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(State::Lost),
         Err(e) => Err(ioe(e)),
     }
 }
 
 pub fn state(name: &str) -> Result<State, String> {
-    match open_lock(name)?.try_lock_shared() {
+    match open(name, "lock")?.try_lock_shared() {
         Ok(()) => outcome(name),
         Err(TryLockError::WouldBlock) => Ok(State::Running),
         Err(TryLockError::Error(e)) => Err(ioe(e)),
@@ -176,7 +146,7 @@ pub fn wait(names: &[&str], timeout: Option<Duration>) -> Res {
     let deadline = timeout.map(|t| Instant::now() + t);
     let mut code = 0;
     for &name in names {
-        let lock = open_lock(name)?;
+        let lock = open(name, "lock")?;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || tx.send(lock.lock_shared().map(|()| lock)));
         let got = match deadline {
@@ -194,9 +164,7 @@ pub fn wait(names: &[&str], timeout: Option<Duration>) -> Res {
             State::Done(c) if code == 0 => code = c,
             State::Done(_) => {}
             State::Lost => {
-                return Err(format!(
-                    "job '{name}' lost: runner died without an exit code"
-                ));
+                return Err(format!("job '{name}' lost: runner died without an exit code"));
             }
             State::Running => return Err(format!("job '{name}': lock released while running")),
         }
@@ -212,13 +180,7 @@ pub fn status(name: &str) -> Res {
 pub fn status_all() -> Res {
     let mut names: Vec<String> = fs::read_dir(dir()?)
         .map_err(ioe)?
-        .filter_map(|e| {
-            e.ok()?
-                .file_name()
-                .to_str()?
-                .strip_suffix(".lock")
-                .map(String::from)
-        })
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".lock").map(String::from))
         .collect();
     names.sort();
     for n in names {
@@ -228,11 +190,7 @@ pub fn status_all() -> Res {
 }
 
 pub fn log(name: &str) -> Res {
-    let mut f = File::open(path(name, "log")?).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => format!("unknown job '{name}'"),
-        _ => ioe(e),
-    })?;
-    io::copy(&mut f, &mut io::stdout()).map_err(ioe)?;
+    io::copy(&mut open(name, "log")?, &mut io::stdout()).map_err(ioe)?;
     Ok(0)
 }
 
@@ -247,10 +205,7 @@ pub fn kill(name: &str) -> Res {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         };
-        let pid: i32 = s
-            .trim()
-            .parse()
-            .map_err(|_| format!("job '{name}': bad pid"))?;
+        let pid: i32 = s.trim().parse().map_err(|_| format!("job '{name}': bad pid"))?;
         if unsafe { libc::kill(-pid, libc::SIGTERM) } != 0 {
             let e = io::Error::last_os_error();
             if e.raw_os_error() != Some(libc::ESRCH) {

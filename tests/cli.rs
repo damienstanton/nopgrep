@@ -72,10 +72,7 @@ fn parallel_waiters_and_timeout() {
 #[test]
 fn status_and_log() {
     let d = tmp("status");
-    np(
-        &d,
-        &["start", "x", "--", "sh", "-c", "echo hi; echo err >&2"],
-    );
+    np(&d, &["start", "x", "--", "sh", "-c", "echo hi; echo err >&2"]);
     np(&d, &["wait", "x"]);
     assert_eq!(out(&np(&d, &["status", "x"])), "done (exit=0)");
     assert_eq!(out(&np(&d, &["log", "x"])), "hi\nerr");
@@ -86,20 +83,14 @@ fn status_and_log() {
 #[test]
 fn kill_stops_the_whole_process_group() {
     let d = tmp("kill");
-    np(
-        &d,
-        &["start", "x", "--", "sh", "-c", "sleep 30 & sleep 30; wait"],
-    );
+    np(&d, &["start", "x", "--", "sh", "-c", "sleep 30 & sleep 30; wait"]);
     assert_eq!(out(&np(&d, &["status", "x"])), "running");
     assert_eq!(code(&np(&d, &["kill", "x"])), 0);
     assert_eq!(code(&np(&d, &["wait", "x", "--timeout", "5"])), 143);
     let pgid = fs::read_to_string(d.join("x.pid")).unwrap();
     thread::sleep(Duration::from_millis(100));
     let group = format!("-{}", pgid.trim());
-    let alive = Command::new("kill")
-        .args(["-0", "--", &group])
-        .stderr(Stdio::null())
-        .status();
+    let alive = Command::new("kill").args(["-0", "--", &group]).stderr(Stdio::null()).status();
     assert!(!alive.unwrap().success(), "process group survived");
     assert_eq!(code(&np(&d, &["kill", "x"])), 125);
 }
@@ -114,16 +105,10 @@ fn dead_runner_is_lost_not_success() {
             Err(_) => thread::sleep(Duration::from_millis(10)),
         }
     };
-    let ps = Command::new("ps")
-        .args(["-o", "ppid=", "-p", &pid])
-        .output()
-        .unwrap();
+    let ps = Command::new("ps").args(["-o", "ppid=", "-p", &pid]).output().unwrap();
     let runner = out(&ps);
     Command::new("kill").args(["-9", &runner]).status().unwrap();
-    Command::new("kill")
-        .args(["-9", "--", &format!("-{pid}")])
-        .status()
-        .unwrap();
+    Command::new("kill").args(["-9", "--", &format!("-{pid}")]).status().unwrap();
     thread::sleep(Duration::from_millis(200));
     assert_eq!(out(&np(&d, &["status", "x"])), "lost");
     assert_eq!(code(&np(&d, &["wait", "x"])), 125);
@@ -141,18 +126,9 @@ fn bad_names_are_rejected() {
 fn hook_blocks_pgrep_f() {
     let run = |cmd: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_nopgrep"));
-        let mut ch = c
-            .arg("hook")
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut ch = c.arg("hook").stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let input = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd}});
-        ch.stdin
-            .take()
-            .unwrap()
-            .write_all(input.to_string().as_bytes())
-            .unwrap();
+        ch.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
         ch.wait().unwrap().code().unwrap()
     };
     assert_eq!(run("while pgrep -f pytest; do sleep 5; done"), 2);
@@ -164,17 +140,10 @@ fn init_is_idempotent_and_keeps_settings() {
     let home = tmp("init");
     let claude = home.join(".claude");
     fs::create_dir_all(&claude).unwrap();
-    fs::write(
-        claude.join("settings.json"),
-        r#"{"model": "x", "hooks": {"Stop": []}}"#,
-    )
-    .unwrap();
+    fs::write(claude.join("settings.json"), r#"{"model": "x", "hooks": {"Stop": []}}"#).unwrap();
     let init = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_nopgrep"));
-        let c = c
-            .arg("init")
-            .env("HOME", &home)
-            .env_remove("CLAUDE_CONFIG_DIR");
+        let c = c.arg("init").env("HOME", &home).env_remove("CLAUDE_CONFIG_DIR");
         assert!(c.output().unwrap().status.success());
         fs::read_to_string(claude.join("settings.json")).unwrap()
     };
