@@ -1,0 +1,5 @@
+target/
+.veneer/
+.claude/
+.agents/
+.DS_Store
