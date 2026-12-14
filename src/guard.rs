@@ -23,9 +23,7 @@ const SSH_ARG_FLAGS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// Reads PreToolUse JSON on stdin; exits 2 (block, reason on stderr) or 0.
 pub fn hook() -> Res {
     let mut s = String::new();
-    std::io::stdin()
-        .read_to_string(&mut s)
-        .map_err(|e| e.to_string())?;
+    std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| format!("hook input: {e}"))?;
     if blocked(v["tool_input"]["command"].as_str().unwrap_or("")) {
         eprintln!("{REASON}");
@@ -38,9 +36,7 @@ pub fn hook() -> Res {
 pub fn blocked(cmd: &str) -> bool {
     segments(cmd).iter().any(|seg| {
         // A word holding whitespace came from quotes: `bash -c '…'`, `ssh h '…'`.
-        seg.iter()
-            .any(|w| w.contains(char::is_whitespace) && blocked(w))
-            || invocation(seg)
+        seg.iter().any(|w| w.contains(char::is_whitespace) && blocked(w)) || invocation(seg)
     })
 }
 
@@ -48,9 +44,8 @@ fn invocation(seg: &[String]) -> bool {
     let mut i = 0;
     let mut wrapped = false;
     while let Some(w) = seg.get(i) {
-        let assign = w
-            .split_once('=')
-            .is_some_and(|(k, _)| !k.is_empty() && !k.contains(['/', '-']));
+        let assign =
+            w.split_once('=').is_some_and(|(k, _)| !k.is_empty() && !k.contains(['/', '-']));
         let wrapper_arg = wrapped && w.starts_with(|c: char| c == '-' || c.is_ascii_digit());
         if PREFIX.contains(&w.as_str()) {
             wrapped = true;

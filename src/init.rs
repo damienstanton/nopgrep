@@ -17,10 +17,7 @@ pub fn init() -> Res {
         write_if_changed(&p, SKILL)?;
         println!("skill: {}", p.display());
     }
-    let exe = env::current_exe()
-        .map_err(|e| e.to_string())?
-        .display()
-        .to_string();
+    let exe = env::current_exe().map_err(|e| e.to_string())?.display().to_string();
     let cmd = match exe.contains(char::is_whitespace) {
         true => format!("'{exe}' hook"),
         false => format!("{exe} hook"),
@@ -41,21 +38,12 @@ pub fn init() -> Res {
 /// Replaces any earlier nopgrep hook with one for `cmd`, appended last.
 fn add_hook(v: &mut Value, cmd: &str) -> Result<(), String> {
     let bad = |k: &str| format!("settings.json: `{k}` has an unexpected shape");
-    let hooks = v
-        .as_object_mut()
-        .ok_or_else(|| bad("."))?
-        .entry("hooks")
-        .or_insert(json!({}));
-    let pre = hooks
-        .as_object_mut()
-        .ok_or_else(|| bad("hooks"))?
-        .entry("PreToolUse")
-        .or_insert(json!([]));
+    let hooks = v.as_object_mut().ok_or_else(|| bad("."))?.entry("hooks").or_insert(json!({}));
+    let pre =
+        hooks.as_object_mut().ok_or_else(|| bad("hooks"))?.entry("PreToolUse").or_insert(json!([]));
     let pre = pre.as_array_mut().ok_or_else(|| bad("hooks.PreToolUse"))?;
     let ours = |h: &Value| {
-        h["command"]
-            .as_str()
-            .is_some_and(|c| c.contains("nopgrep") && c.ends_with(" hook"))
+        h["command"].as_str().is_some_and(|c| c.contains("nopgrep") && c.ends_with(" hook"))
     };
     pre.retain_mut(|e| match e["hooks"].as_array_mut() {
         Some(hs) if hs.iter().any(ours) => {
