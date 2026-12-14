@@ -111,8 +111,16 @@ pub fn run(name: &str, cmd: &[&str]) -> Res {
     let spawned = Command::new(prog).args(args).stdin(Stdio::null()).process_group(0).spawn();
     let code = match spawned {
         Ok(mut child) => {
-            fs::write(path(name, "pid")?, child.id().to_string()).map_err(ioe)?;
+            let (tmp, pid) = (path(name, "pid.tmp")?, path(name, "pid")?);
+            // Write then rename: `kill` never reads a partial pid.
+            fs::write(&tmp, child.id().to_string())
+                .and_then(|()| fs::rename(&tmp, pid))
+                .map_err(ioe)?;
             let st = child.wait().map_err(ioe)?;
+            // macOS can fork a child that misses a group signal: sweep the group once more.
+            if st.signal().is_some() {
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+            }
             st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)) as u8
         }
         Err(e) => {

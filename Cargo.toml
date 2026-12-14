@@ -1,6 +1,6 @@
 [package]
 name = "nopgrep"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.89"
 description = "Stop your coding agent from waiting on itself: flock-backed job control that replaces pgrep -f"
