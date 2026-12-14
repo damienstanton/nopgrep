@@ -12,7 +12,7 @@ Coding agents run every command as `bash -c "<command>"`, which puts the search 
 Prompt rules such as "never use `pgrep -f`" fade over long sessions. nopgrep fixes the problem at the source:
 
 1. **Jobs without scraping.** A kernel lock (`flock`) tracks each job instead of its command line. There is no polling and no PID reuse, nothing can match itself, and any number of agents can wait on one job.
-2. **A guard.** A Claude Code `PreToolUse` hook rejects `pgrep -f` and `pkill -f` before they run, and the rejection message tells the agent what to use instead.
+2. **A guard.** A Claude Code `PreToolUse` hook rejects `pgrep -f` and `pkill -f` before they run, and the rejection message tells the agent what to use instead. It blocks commands that would run, including ones handed to a shell (`bash -c`, `ssh`, a heredoc piped to `sh`), and allows text that only mentions them, such as a commit message or a file written with `cat`.
 
 ## Install
 
