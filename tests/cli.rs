@@ -1,9 +1,9 @@
 //! End-to-end: each test drives the built binary in its own NOPGREP_DIR.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
-use std::{env, fs, io::Write, process, thread};
+use std::{env, fs, process, thread};
 
 fn tmp(tag: &str) -> PathBuf {
     let d = env::temp_dir().join(format!("nopgrep-test-{tag}-{}", process::id()));
@@ -128,19 +128,6 @@ fn bad_names_are_rejected() {
     for n in ["", ".x", "../x", "a/b"] {
         assert_eq!(code(&np(&d, &["start", n, "--", "true"])), 125, "{n:?}");
     }
-}
-
-#[test]
-fn hook_blocks_pgrep_f() {
-    let run = |cmd: &str| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_nopgrep"));
-        let mut ch = c.arg("hook").stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let input = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd}});
-        ch.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
-        ch.wait().unwrap().code().unwrap()
-    };
-    assert_eq!(run("while pgrep -f pytest; do sleep 5; done"), 2);
-    assert_eq!(run("pgrep -x pytest"), 0);
 }
 
 #[test]

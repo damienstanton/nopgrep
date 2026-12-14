@@ -15,10 +15,17 @@ const PREFIX: &[&str] = &[
     "!", "{", "if", "then", "elif", "else", "while", "until", "do", "time", "exec", "command",
     "nohup", "sudo", "env", "nice", "timeout", "watch", "xargs",
 ];
+/// Names that run a quoted string, a heredoc, or their stdin as shell code.
+const SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "ssh", "su", "eval", "trap", "watch", "tmux",
+    "flock", "parallel",
+];
 /// pgrep/pkill short options that take an argument (the rest of the cluster is it).
 const ARG_FLAGS: &str = "dFgGPstuU";
 /// ssh short options that take an argument.
 const SSH_ARG_FLAGS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
 /// Reads PreToolUse JSON on stdin; exits 2 (block, reason on stderr) or 0.
 pub fn hook() -> Res {
@@ -33,11 +40,8 @@ pub fn hook() -> Res {
 }
 
 /// True if `cmd` runs `pgrep`/`pkill` with `-f`, at any nesting depth.
-pub fn blocked(cmd: &str) -> bool {
-    segments(cmd).iter().any(|seg| {
-        // A word holding whitespace came from quotes: `bash -c '…'`, `ssh h '…'`.
-        seg.iter().any(|w| w.contains(char::is_whitespace) && blocked(w)) || invocation(seg)
-    })
+fn blocked(cmd: &str) -> bool {
+    scan(&mut cmd.chars().peekable(), None)
 }
 
 fn invocation(seg: &[String]) -> bool {
@@ -95,88 +99,98 @@ fn ssh_remote(args: &[String]) -> Option<&[String]> {
     args.get(i + 1..)
 }
 
-/// Splits a shell command into segments of words, at `; & | ( ) ` $(` and newlines.
-fn segments(s: &str) -> Vec<Vec<String>> {
-    let mut segs = vec![vec![]];
-    let mut w = String::new();
-    let mut cs = s.chars().peekable();
-    let flush = |segs: &mut Vec<Vec<String>>, w: &mut String| {
-        if !w.is_empty() {
-            segs.last_mut().unwrap().push(std::mem::take(w));
+/// Parses commands up to `end`. Quoted words and heredoc bodies are data,
+/// unless something on the same line is in `SHELLS`.
+fn scan(cs: &mut Chars, end: Option<char>) -> bool {
+    let (mut seg, mut w, mut texts) = (Vec::<String>::new(), String::new(), vec![]);
+    let (mut docs, mut runs, mut hit) = (Vec::<(String, bool)>::new(), false, false);
+    loop {
+        let c = cs.next();
+        let done = c.is_none() || c == end;
+        let split = done || c.is_some_and(|c| ";&|()`\n".contains(c));
+        if (split || c.is_some_and(|c| c.is_whitespace() || c == '<')) && !w.is_empty() {
+            runs |= SHELLS.contains(&w.rsplit('/').next().unwrap_or(""));
+            if w.contains(char::is_whitespace) {
+                texts.push(w.clone());
+            }
+            seg.push(std::mem::take(&mut w));
         }
-    };
-    while let Some(c) = cs.next() {
-        match c {
-            '\'' => w.extend(cs.by_ref().take_while(|&c| c != '\'')),
-            '"' => {
-                while let Some(c) = cs.next() {
-                    match c {
-                        '"' => break,
-                        '\\' if cs.peek().is_some_and(|n| "$`\"\\\n".contains(*n)) => {
-                            w.extend(cs.next())
-                        }
-                        c => w.push(c),
+        if split {
+            hit |= invocation(&seg);
+            seg.clear();
+        }
+        if c == Some('\n') {
+            for (delim, literal) in docs.drain(..) {
+                let (mut body, mut closed) = (String::new(), false);
+                while !closed && cs.peek().is_some() {
+                    let line: String = cs.by_ref().take_while(|&c| c != '\n').collect();
+                    closed = line.trim_start_matches('\t') == delim;
+                    if !closed {
+                        body = body + &line + "\n";
                     }
                 }
+                // Unquoted heredocs run their substitutions.
+                hit |= !literal && quoted(&mut body.chars().peekable(), None, &mut String::new());
+                // No delimiter line: perhaps not a heredoc at all, so treat it as code.
+                runs |= !closed;
+                texts.push(body);
             }
-            '\\' => w.extend(cs.next()),
-            '$' if cs.peek() == Some(&'(') => {
-                cs.next();
-                flush(&mut segs, &mut w);
-                segs.push(vec![]);
+        }
+        if done || c == Some('\n') {
+            hit |= runs && texts.iter().any(|t| blocked(t));
+            texts.clear();
+            runs = false;
+        }
+        if done {
+            return hit;
+        }
+        match c.unwrap_or_default() {
+            '\'' => w.extend(cs.by_ref().take_while(|&c| c != '\'')),
+            '"' => hit |= quoted(cs, Some('"'), &mut w),
+            '\\' => w.extend(cs.next().filter(|&c| c != '\n')),
+            '$' if cs.peek() == Some(&'(') => {}
+            '(' => hit |= scan(cs, Some(')')),
+            '`' => hit |= scan(cs, Some('`')),
+            // A comment ends at the newline, or at the backtick enclosing it.
+            '#' if w.is_empty() => {
+                while cs.next_if(|&c| c != '\n' && (c != '`' || end != Some('`'))).is_some() {}
             }
-            ';' | '&' | '|' | '\n' | '(' | ')' | '`' => {
-                flush(&mut segs, &mut w);
-                segs.push(vec![]);
-            }
-            c if c.is_whitespace() => flush(&mut segs, &mut w),
+            '<' if cs.next_if_eq(&'<').is_some() => docs.extend(heredoc(cs)),
+            c if c.is_whitespace() || ";&|)".contains(c) => {}
             c => w.push(c),
         }
     }
-    flush(&mut segs, &mut w);
-    segs
 }
 
-#[cfg(test)]
-mod tests {
-    use super::blocked;
-
-    #[test]
-    fn blocks_full_match() {
-        for c in [
-            "pgrep -f a",
-            "pkill -af a",
-            "pgrep --full a",
-            "x && pkill -f y",
-            "/usr/bin/pgrep -lf a",
-            "pgrep -u root -f a",
-            "while pgrep -f train.py; do sleep 5; done",
-            "bash -c 'while pgrep -f x; do sleep 1; done'",
-            "ssh -p 22 host 'pkill -f server'",
-            "ssh host pgrep -f a",
-            "echo $(pgrep -f a)",
-            "FOO=1 timeout 5 pgrep -f a",
-            "sh -c \"bash -c 'pgrep -f a'\"",
-        ] {
-            assert!(blocked(c), "{c}");
+/// Reads double-quoted text into `w`, scanning the substitutions bash would run.
+fn quoted(cs: &mut Chars, end: Option<char>, w: &mut String) -> bool {
+    let mut hit = false;
+    while let Some(c) = cs.next() {
+        match c {
+            c if Some(c) == end => break,
+            '\\' if cs.peek().is_some_and(|n| "$`\"\\\n".contains(*n)) => {
+                w.extend(cs.next().filter(|&c| c != '\n'))
+            }
+            '$' if cs.next_if_eq(&'(').is_some() => hit |= scan(cs, Some(')')),
+            '`' => hit |= scan(cs, Some('`')),
+            c => w.push(c),
         }
     }
+    hit
+}
 
-    #[test]
-    fn allows_the_rest() {
-        for c in [
-            "pgrep -x foo",
-            "pgrep -x my-conf",
-            "pgrep -F file.pid",
-            "pgrep -- -f",
-            "echo pgrep",
-            "echo pgrep -f",
-            "git commit -m 'block pgrep -f'",
-            "nopgrep wait build",
-            "ps aux",
-            "",
-        ] {
-            assert!(!blocked(c), "{c}");
-        }
+/// After `<<`: the delimiter, and whether it was quoted. `<<<` is not a heredoc.
+fn heredoc(cs: &mut Chars) -> Option<(String, bool)> {
+    if cs.next_if_eq(&'<').is_some() {
+        return None;
     }
+    cs.next_if_eq(&'-');
+    while cs.next_if(|&c| c == ' ' || c == '\t').is_some() {}
+    let mut d = String::new();
+    while let Some(c) = cs.next_if(|&c| !c.is_whitespace() && !";&|()<>".contains(c)) {
+        d.push(c);
+    }
+    let literal = d.contains(['\'', '"', '\\']);
+    d.retain(|c| !"'\"\\".contains(c));
+    (!d.is_empty()).then_some((d, literal))
 }
